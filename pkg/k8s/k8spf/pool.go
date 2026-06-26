@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/vercel/bridge/pkg/k8s/portforward"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -23,13 +23,13 @@ type newPodDialerFunc func(restConfig *rest.Config, clientset kubernetes.Interfa
 // dialerPool caches SPDY portforward.Dialer instances by target key so
 // multiple gRPC streams to the same pod share one SPDY connection.
 type dialerPool struct {
-	dialers   *xsync.MapOf[string, podDialer] // key: "pod.namespace:port"
+	dialers   *xsync.Map[string, podDialer] // key: "pod.namespace:port"
 	newDialer newPodDialerFunc
 }
 
 func newDialerPool() *dialerPool {
 	return &dialerPool{
-		dialers: xsync.NewMapOf[string, podDialer](),
+		dialers: xsync.NewMap[string, podDialer](),
 		newDialer: func(restConfig *rest.Config, clientset kubernetes.Interface, namespace, podName string, port int) (podDialer, error) {
 			d, err := portforward.NewDialer(restConfig, clientset, namespace, podName, port)
 			if err != nil {
@@ -72,11 +72,11 @@ func (p *dialerPool) Get(t Target, restConfig *rest.Config, clientset kubernetes
 // evict removes dead from the pool unless another goroutine already replaced
 // it, and closes it.
 func (p *dialerPool) evict(key string, dead podDialer) {
-	p.dialers.Compute(key, func(current podDialer, loaded bool) (podDialer, bool) {
+	p.dialers.Compute(key, func(current podDialer, loaded bool) (podDialer, xsync.ComputeOp) {
 		if loaded && current != dead {
-			return current, false
+			return current, xsync.CancelOp
 		}
-		return nil, true
+		return nil, xsync.DeleteOp
 	})
 	dead.Close()
 }

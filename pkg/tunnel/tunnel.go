@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/puzpuzpuz/xsync/v3"
+	"github.com/puzpuzpuz/xsync/v4"
 	bridgev1 "github.com/vercel/bridge/api/go/bridge/v1"
 	"github.com/vercel/bridge/pkg/ioutil"
 	"github.com/vercel/bridge/pkg/mitm"
@@ -54,7 +54,7 @@ func New(dialer plumbing.ContextDialer, stream Stream, opts ...Option) Tunnel {
 		dialer: dialer,
 		stream: stream,
 		sendCh: make(chan *bridgev1.TunnelNetworkMessage, 64),
-		conns:  xsync.NewMapOf[string, io.ReadWriteCloser](),
+		conns:  xsync.NewMap[string, io.ReadWriteCloser](),
 		done:   make(chan struct{}),
 	}
 	for _, o := range opts {
@@ -68,7 +68,7 @@ type tunnelImpl struct {
 	hijacker  mitm.Hijacker
 	stream    Stream
 	sendCh    chan *bridgev1.TunnelNetworkMessage
-	conns     *xsync.MapOf[string, io.ReadWriteCloser]
+	conns     *xsync.Map[string, io.ReadWriteCloser]
 	done      chan struct{}
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -287,12 +287,14 @@ func (t *tunnelImpl) dial(msg *bridgev1.TunnelNetworkMessage, buffered ioutil.Bu
 // deleteIfSame removes connID only while it still maps to conn, so a connection
 // the peer has since reopened under the same ID is left alone.
 func (t *tunnelImpl) deleteIfSame(connID string, conn ioutil.BufferedReadWriteCloser) {
-	t.conns.Compute(connID, func(cur io.ReadWriteCloser, loaded bool) (io.ReadWriteCloser, bool) {
+	t.conns.Compute(connID, func(cur io.ReadWriteCloser, loaded bool) (io.ReadWriteCloser, xsync.ComputeOp) {
 		if !loaded {
-			return nil, true
+			return nil, xsync.CancelOp
 		}
-		b, ok := cur.(ioutil.BufferedReadWriteCloser)
-		return cur, ok && b == conn
+		if b, ok := cur.(ioutil.BufferedReadWriteCloser); ok && b == conn {
+			return nil, xsync.DeleteOp
+		}
+		return cur, xsync.CancelOp
 	})
 }
 
